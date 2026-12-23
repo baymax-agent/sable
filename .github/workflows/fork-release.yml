@@ -1,0 +1,78 @@
+name: Fork build and release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'common/**'
+      - 'fabric/**'
+      - 'neoforge/**'
+      - 'sable_rapier/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'buildSrc/**'
+      - '.github/workflows/fork-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v6
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: 21
+          cache: gradle
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Build NeoForge jar
+        run: ./gradlew :neoforge:build
+
+      - name: Select release asset
+        id: artifact
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version=//p' gradle.properties | head -n1)
+          MC_VERSION=$(sed -n 's/^minecraft_version=//p' gradle.properties | head -n1)
+          JAR="neoforge/build/libs/sable-neoforge-${MC_VERSION}-${VERSION}.jar"
+          if [ ! -f "$JAR" ]; then
+            echo "Expected jar not found: $JAR"
+            find neoforge/build/libs -maxdepth 1 -type f -name '*.jar' -print
+            exit 1
+          fi
+          ASSET="sable-neoforge-${MC_VERSION}-${VERSION}-fork.${GITHUB_RUN_NUMBER}.jar"
+          cp "$JAR" "$ASSET"
+          sha256sum "$ASSET" > "${ASSET}.sha256"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "mc_version=${MC_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "asset=${ASSET}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.artifact.outputs.version }}
+          MC_VERSION: ${{ steps.artifact.outputs.mc_version }}
+          ASSET: ${{ steps.artifact.outputs.asset }}
+        run: |
+          set -euo pipefail
+          TAG="mc${MC_VERSION}-${VERSION}-neoforge-fork.${GITHUB_RUN_NUMBER}"
+          NAME="Sable NeoForge ${VERSION} fork build ${GITHUB_RUN_NUMBER} (mc${MC_VERSION})"
+          gh release create "$TAG" "$ASSET" "${ASSET}.sha256" LICENSE.md \
+            --title "$NAME" \
+            --target "$GITHUB_SHA" \
+            --notes "Internal fork build of Sable NeoForge ${VERSION} for Minecraft ${MC_VERSION}, from commit ${GITHUB_SHA} (workflow run ${GITHUB_RUN_ID}). Not an upstream release. Distributed under the PolyForm Shield License 1.0.0 (see LICENSE.md in this repository and inside the jar)."
